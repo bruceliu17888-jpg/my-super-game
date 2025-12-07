@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>终极流畅版接宝游戏</title>
+    <style>
+        /* --- 1. 性能优化 CSS --- */
+        body {
+            margin: 0;
+            overflow: hidden;
+            /* 背景：保持深邃星空 */
+            background: linear-gradient(to bottom, #0f2027, #203a43, #2c5364);
+            font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+            touch-action: none; /* 禁止浏览器默认触控行为 */
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* 开启硬件加速 */
+        canvas {
+            display: block;
+            margin: 0 auto;
+            transform: translateZ(0); /* 强制GPU渲染 */
+        }
+
+        /* 顶部信息栏 */
+        .top-bar {
+            position: absolute;
+            top: 15px; left: 15px; right: 15px;
+            display: flex;
+            justify-content: space-between;
+            pointer-events: none; /* 让点击穿透过去 */
+            font-size: 22px;
+            font-weight: 900;
+            color: white;
+            text-shadow: 2px 2px 0px #000;
+            z-index: 5;
+        }
+
+        .status-group { display: flex; gap: 15px; }
+        #lifeBoard { color: #ff4757; }
+        #starBoard { color: #f1c40f; }
+
+        /* 变身特效字 */
+        #powerMsg {
+            position: absolute;
+            top: 25%; left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 48px;
+            color: #ffd700;
+            font-weight: 900;
+            text-shadow: 0 0 20px rgba(255, 69, 0, 0.8);
+            display: none;
+            z-index: 5;
+            pointer-events: none;
+        }
+
+        /* 弹窗样式 */
+        .overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.85); /* 背景加深，遮挡游戏画面 */
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            z-index: 10;
+        }
+
+        .btn {
+            background: linear-gradient(135deg, #ff9966, #ff5e62);
+            border: 2px solid white;
+            padding: 12px 50px;
+            font-size: 26px;
+            border-radius: 50px;
+            cursor: pointer;
+            color: white;
+            font-weight: bold;
+            margin-top: 30px;
+            box-shadow: 0 0 15px rgba(255, 94, 98, 0.6);
+            transition: transform 0.1s;
+        }
+        .btn:active { transform: scale(0.95); }
+
+        #gameUI { display: none; }
+    </style>
+</head>
+<body>
+
+    <!-- 开始界面 -->
+    <div id="startScreen" class="overlay">
+        <h1 style="font-size: 42px; margin-bottom: 10px;">🛒 星际大收集</h1>
+        <p style="color: #ddd;">收集 2 颗星星 ⭐ 变身无敌状态</p>
+        <p style="color: #ff4757; font-size: 14px; margin-top:5px;">⚠️ 连续漏接 3 个水果失败</p>
+        <button class="btn" onclick="startGame()">出发 ▶</button>
+    </div>
+
+    <!-- 游戏界面 -->
+    <div id="gameUI">
+        <div class="top-bar">
+            <div id="scoreBoard">得分: 0</div>
+            <div class="status-group">
+                <div id="starBoard">⭐: 0/2</div>
+                <div id="lifeBoard">❤️❤️❤️</div>
+            </div>
+        </div>
+        <div id="powerMsg">⚡ 超级变身 ⚡</div>
+        <canvas id="gameCanvas"></canvas>
+    </div>
+
+    <!-- 结束界面 -->
+    <div id="gameOverScreen" class="overlay" style="display: none;">
+        <h1 style="color: #ff6b6b; font-size: 50px;">挑战结束</h1>
+        <h2 id="finalScore" style="margin-top:0;">得分: 0</h2>
+        <button class="btn" onclick="startGame()">再试一次 ↺</button>
+    </div>
+
+    <script>
+        // --- 1. 高性能音效池 ---
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        let audioCtx;
+
+        function initAudio() {
+            if (!audioCtx) audioCtx = new AudioContext();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        function playSound(type) {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            const now = audioCtx.currentTime;
+
+            // 优化：精简音效逻辑，减少CPU占用
+            if (type === 'catch') {
+                osc.frequency.setValueAtTime(600, now);
+                osc.frequency.exponentialRampToValueAtTime(1000, now + 0.1);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+                osc.start(now); osc.stop(now + 0.1);
+            } else if (type === 'star') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(800, now);
+                osc.frequency.linearRampToValueAtTime(1200, now + 0.3);
+                gain.gain.setValueAtTime(0.2, now);
+                gain.gain.linearRampToValueAtTime(0.001, now + 0.3);
+                osc.start(now); osc.stop(now + 0.3);
+            } else if (type === 'powerup') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(200, now);
+                osc.frequency.linearRampToValueAtTime(600, now + 0.8);
+                gain.gain.setValueAtTime(0.2, now);
+                gain.gain.linearRampToValueAtTime(0.001, now + 0.8);
+                osc.start(now); osc.stop(now + 0.8);
+            } else if (type === 'miss') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(150, now);
+                osc.frequency.linearRampToValueAtTime(100, now + 0.1);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.linearRampToValueAtTime(0.001, now + 0.1);
+                osc.start(now); osc.stop(now + 0.1);
+            } else if (type === 'over') {
+                osc.frequency.setValueAtTime(200, now);
+                osc.frequency.linearRampToValueAtTime(50, now + 0.5);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.linearRampToValueAtTime(0.001, now + 0.5);
+                osc.start(now); osc.stop(now + 0.5);
+            }
+        }
+
+        // --- 2. 游戏核心逻辑 ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d', { alpha: false }); // 优化：关闭透明通道以提速
+        
+        // 界面元素
+        const scoreEl = document.getElementById('scoreBoard');
+        const lifeEl = document.getElementById('lifeBoard');
+        const starEl = document.getElementById('starBoard');
+        const powerMsg = document.getElementById('powerMsg');
+
+        // 游戏状态
+        let state = {
+            score: 0,
+            running: false,
+            misses: 0,
+            starCount: 0,
+            isBig: false,
+            powerTimer: null,
+            frameCount: 0,
+            dropSpeed: 3,
+            spawnRate: 60
+        };
+
+        // 实体对象
+        const NORMAL_SIZE = 60;
+        const BIG_SIZE = 180;
+        const ITEM_SIZE = 40; // ★ 固定宝物大小 ★
+
+        let player = { x: 0, y: 0, size: NORMAL_SIZE, emoji: "🛒" };
+        let items = [];
+
+        // 屏幕适配
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            player.y = canvas.height - 100;
+        }
+        window.onresize = resize;
+
+        // 初始化
+        function startGame() {
+            initAudio();
+            document.getElementById('startScreen').style.display = 'none';
+            document.getElementById('gameUI').style.display = 'block';
+            document.getElementById('gameOverScreen').style.display = 'none';
+            
+            resize();
+            player.x = canvas.width / 2;
+            items = [];
+            
+            // 重置数据
+            state = {
+                score: 0,
+                running: true,
+                misses: 0,
+                starCount: 0,
+                isBig: false,
+                powerTimer: null,
+                frameCount: 0,
+                dropSpeed: 3,
+                spawnRate: 60
+            };
+            
+            endBigMode(); // 确保初始状态正确
+            updateUI();
+            
+            requestAnimationFrame(gameLoop);
+        }
+
+        function updateUI() {
+            scoreEl.innerText = "得分: " + state.score;
+            starEl.innerText = "⭐: " + state.starCount + "/2";
+            
+            let h = "❤️❤️❤️";
+            if (state.misses === 1) h = "❤️❤️🖤";
+            else if (state.misses === 2) h = "❤️🖤🖤";
+            else if (state.misses >= 3) h = "💔💔💔";
+            lifeEl.innerText = h;
+        }
+
+        // 变身系统
+        function startBigMode() {
+            state.isBig = true;
+            player.size = BIG_SIZE;
+            player.emoji = "🛸";
+            powerMsg.style.display = "block";
+            playSound('powerup');
+            
+            if (state.powerTimer) clearTimeout(state.powerTimer);
+            state.powerTimer = setTimeout(endBigMode, 10000);
+        }
+
+        function endBigMode() {
+            state.isBig = false;
+            player.size = NORMAL_SIZE;
+            player.emoji = "🛒";
+            powerMsg.style.display = "none";
+        }
+
+        // --- 3. 渲染循环 (性能优化重点) ---
+        function gameLoop() {
+            if (!state.running) return;
+
+            // 1. 清空画布 (重绘背景以覆盖上一帧)
+            // 优化：直接用 fillRect 画背景色，比 clearRect 更快且不用 CSS 背景
+            // 为了保持渐变，我们这里用 createLinearGradient
+            const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            bg.addColorStop(0, "#0f2027");
+            bg.addColorStop(0.5, "#203a43");
+            bg.addColorStop(1, "#2c5364");
+            ctx.fillStyle = bg;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 2. 批量处理逻辑
+            state.frameCount++;
+            // 动态难度
+            if (state.frameCount % 500 === 0 && state.spawnRate > 20) state.spawnRate -= 2;
+            if (state.frameCount % state.spawnRate === 0) spawnItem();
+
+            // 3. 绘制主角
+            // 优化：变身时的光环改成线条(stroke)，解决背景变暗问题
+            if (state.isBig) {
+                ctx.beginPath();
+                ctx.arc(player.x, player.y, player.size/2 - 10, 0, Math.PI*2);
+                ctx.lineWidth = 5;
+                ctx.strokeStyle = "rgba(255, 215, 0, 0.8)"; // 金色光环
+                ctx.stroke();
+                
+                // 加一个微弱的内发光，不遮挡背景
+                ctx.globalCompositeOperation = 'lighter'; // 叠加模式
+                ctx.fillStyle = "rgba(255, 215, 0, 0.1)";
+                ctx.fill();
+                ctx.globalCompositeOperation = 'source-over'; // 恢复正常模式
+            }
+
+            // 绘制主角 Emoji
+            ctx.font = `${player.size}px Arial`; // 主角大小动态
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = "#ffffff"; // 重置文字颜色
+            ctx.fillText(player.emoji, player.x, player.y);
+
+            // 4. 绘制和逻辑处理宝物
+            // ★ 修复：强制设置宝物字体大小，不受主角影响 ★
+            ctx.font = `${ITEM_SIZE}px Arial`; 
+
+            for (let i = items.length - 1; i >= 0; i--) {
+                let item = items[i];
+                item.y += item.speed;
+
+                // 绘制宝物
+                ctx.fillText(item.emoji, item.x, item.y);
+
+                // 碰撞检测
+                // 判定半径 = 主角当前半径的一半 + 宝物的一半 + 容错
+                let hitRadius = (player.size / 2) + 20; 
+                let dist = Math.abs(item.x - player.x) + Math.abs(item.y - player.y);
+
+                if (dist < hitRadius) {
+                    handleCatch(item);
+                    items.splice(i, 1);
+                    continue;
+                }
+
+                // 漏接
+                if (item.y > canvas.height + 50) {
+                    handleMiss(item);
+                    items.splice(i, 1);
+                }
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        function handleCatch(item) {
+            if (item.type === 'star') {
+                playSound('star');
+                state.starCount++;
+                if (state.starCount >= 2) {
+                    startBigMode();
+                    state.starCount = 0;
+                }
+            } else {
+                playSound('catch');
+                state.score += 10;
+                state.misses = 0; // 回血
+                if (state.score % 50 === 0) state.dropSpeed += 0.5;
+            }
+            updateUI();
+        }
+
+        function handleMiss(item) {
+            // 变身时无敌，不扣血
+            if (!state.isBig) {
+                state.misses++;
+                playSound('miss');
+                updateUI();
+                if (state.misses >= 3) {
+                    gameOver();
+                }
+            }
+        }
+
+        function spawnItem() {
+            // 优化：限制屏幕上最大物品数量，防止卡顿
+            if (items.length > 20) return;
+
+            const fruits = ["🍎", "🍊", "🍇", "🍒", "🍑", "🍉"];
+            let isStar = Math.random() < 0.2;
+            
+            items.push({
+                x: Math.random() * (canvas.width - 50) + 25,
+                y: -50,
+                speed: state.dropSpeed + Math.random(),
+                emoji: isStar ? "⭐" : fruits[Math.floor(Math.random() * fruits.length)],
+                type: isStar ? 'star' : 'fruit'
+            });
+        }
+
+        function gameOver() {
+            state.running = false;
+            playSound('over');
+            document.getElementById('finalScore').innerText = "最终得分: " + state.score;
+            document.getElementById('gameOverScreen').style.display = 'flex';
+        }
+
+        // 控制输入
+        window.addEventListener('mousemove', (e) => { if(state.running) player.x = e.clientX; });
+        window.addEventListener('touchmove', (e) => { if(state.running) player.x = e.touches[0].clientX; });
+
+    </script>
+</body>
+</html>
